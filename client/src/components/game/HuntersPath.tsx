@@ -47,12 +47,127 @@ const STAT_COLORS = {
   LUCK: "bg-yellow-600",
 };
 
+const SKILLS_DATABASE: Omit<Skill, "lastUsed">[] = [
+  {
+    id: "power_strike",
+    name: "Power Strike",
+    description: "A devastating blow that deals 200% damage",
+    mpCost: 15,
+    cooldown: 3,
+    type: "attack",
+    power: 2.0,
+    icon: "fa-fist-raised",
+    unlockLevel: 1,
+  },
+  {
+    id: "quick_slash",
+    name: "Quick Slash",
+    description: "Rapid attack dealing 150% damage with shorter cooldown",
+    mpCost: 10,
+    cooldown: 2,
+    type: "attack",
+    power: 1.5,
+    icon: "fa-bolt",
+    unlockLevel: 3,
+  },
+  {
+    id: "shadow_surge",
+    name: "Shadow Surge",
+    description: "Empowers all shadows, dealing 250% damage",
+    mpCost: 25,
+    cooldown: 5,
+    type: "attack",
+    power: 2.5,
+    icon: "fa-ghost",
+    unlockLevel: 5,
+    statRequirement: { stat: "INT", value: 15 },
+  },
+  {
+    id: "battle_cry",
+    name: "Battle Cry",
+    description: "Boost damage by 50% for 3 turns",
+    mpCost: 20,
+    cooldown: 6,
+    type: "buff",
+    power: 1.5,
+    icon: "fa-bullhorn",
+    unlockLevel: 7,
+  },
+  {
+    id: "desperate_heal",
+    name: "Desperate Heal",
+    description: "Restore 40% of max HP",
+    mpCost: 30,
+    cooldown: 8,
+    type: "heal",
+    power: 0.4,
+    icon: "fa-heart",
+    unlockLevel: 10,
+    statRequirement: { stat: "VIT", value: 20 },
+  },
+  {
+    id: "lucky_strike",
+    name: "Lucky Strike",
+    description: "Attack with high critical chance (300% damage on crit)",
+    mpCost: 18,
+    cooldown: 4,
+    type: "attack",
+    power: 1.8,
+    icon: "fa-dice",
+    unlockLevel: 12,
+    statRequirement: { stat: "LUCK", value: 20 },
+  },
+  {
+    id: "rage_burst",
+    name: "Rage Burst",
+    description: "Massive attack dealing 400% damage but costs HP",
+    mpCost: 40,
+    cooldown: 10,
+    type: "attack",
+    power: 4.0,
+    icon: "fa-fire",
+    unlockLevel: 15,
+    statRequirement: { stat: "STR", value: 30 },
+  },
+];
+
+const BOSS_ABILITIES: { [rank: string]: { name: string; description: string; power: number } } = {
+  D: { name: "Berserk Rage", description: "The boss enters a rage, dealing 150% damage!", power: 1.5 },
+  C: { name: "Toxic Cloud", description: "Releases a poison cloud, dealing damage over time!", power: 1.3 },
+  B: { name: "Shadow Clone", description: "Creates a shadow clone to attack!", power: 1.8 },
+  A: { name: "Elemental Fury", description: "Unleashes devastating elemental magic!", power: 2.2 },
+  S: { name: "Apocalypse", description: "The boss channels apocalyptic power!", power: 2.5 },
+};
+
 interface Boss {
   name: string;
   maxHp: number;
   hp: number;
   atk: number;
   def: number;
+  specialAbility?: {
+    name: string;
+    description: string;
+    cooldown: number;
+    lastUsed: number;
+  };
+}
+
+interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  mpCost: number;
+  cooldown: number;
+  lastUsed: number;
+  type: "attack" | "buff" | "heal";
+  power: number;
+  icon: string;
+  unlockLevel: number;
+  statRequirement?: {
+    stat: "STR" | "AGI" | "INT" | "VIT" | "LUCK";
+    value: number;
+  };
 }
 
 interface Gate {
@@ -118,6 +233,7 @@ interface Player {
   inv: Item[];
   keys: number;
   equipment: Equipment;
+  skills: Skill[];
 }
 
 interface DailyTask {
@@ -227,12 +343,24 @@ function makeBoss(rankIdx: number): Boss {
     atkMultiplier = 0.4; // Much lower attack for S-rank
   }
 
+  // Add special abilities for higher rank bosses
+  let specialAbility = undefined;
+  if (rankIdx >= 1 && BOSS_ABILITIES[rank]) {
+    specialAbility = {
+      name: BOSS_ABILITIES[rank].name,
+      description: BOSS_ABILITIES[rank].description,
+      cooldown: 5,
+      lastUsed: -5, // Can use immediately
+    };
+  }
+
   return {
     name: monsterData.name,
     maxHp: Math.floor(base * 8 + rand(-25, 25)),
     hp: Math.floor(base * 8 + rand(-25, 25)),
     atk: Math.floor(base * atkMultiplier + rand(-5, 5)),
     def: Math.floor(base * 0.3 + rand(-3, 3)),
+    specialAbility,
   };
 }
 
@@ -274,7 +402,66 @@ function initialPlayer(): Player {
     inv: [], // {id, name, type}
     keys: 0, // Instant Dungeon Keys
     equipment: {},
+    skills: [
+      { ...SKILLS_DATABASE[0], lastUsed: -999 }, // Power Strike unlocked at start
+    ],
   };
+}
+
+function getEquipmentBonus(p: Player): { power: number; stats: { [key: string]: number } } {
+  let powerBonus = 0;
+  const statBonuses: { [key: string]: number } = {};
+
+  // Calculate individual equipment bonuses
+  Object.values(p.equipment).forEach((item) => {
+    if (item?.stats) {
+      Object.entries(item.stats).forEach(([stat, value]) => {
+        if (stat !== "HP" && stat !== "MP" && value !== undefined && typeof value === "number") {
+          statBonuses[stat] = (statBonuses[stat] || 0) + value;
+        }
+      });
+    }
+  });
+
+  // Calculate set bonuses (same rarity items)
+  const equippedItems = Object.values(p.equipment).filter((item) => item);
+  if (equippedItems.length >= 2) {
+    const rarities = equippedItems.map((item) => item!.rarity);
+    const rarityCounts: { [key: string]: number } = {};
+
+    rarities.forEach((rarity) => {
+      rarityCounts[rarity] = (rarityCounts[rarity] || 0) + 1;
+    });
+
+    // Set bonus: 2+ items of same rarity
+    Object.entries(rarityCounts).forEach(([rarity, count]) => {
+      if (count >= 2) {
+        const bonusMultiplier = {
+          common: 1.05,
+          uncommon: 1.1,
+          rare: 1.15,
+          epic: 1.2,
+          legendary: 1.3,
+        }[rarity] || 1;
+
+        powerBonus += (count === 2 ? 5 : 10) * (bonusMultiplier - 1) * 100;
+      }
+    });
+  }
+
+  // Calculate total power from stat bonuses
+  powerBonus += Object.entries(statBonuses).reduce((total: number, [stat, value]) => {
+    const multiplier: number = ({
+      STR: 3,
+      AGI: 2,
+      INT: 1.5,
+      VIT: 0.5,
+      LUCK: 0.3,
+    } as { [key: string]: number })[stat] || 1;
+    return total + value * multiplier;
+  }, 0);
+
+  return { power: powerBonus, stats: statBonuses };
 }
 
 function playerPower(p: Player) {
@@ -282,8 +469,9 @@ function playerPower(p: Player) {
   // More balanced power calculation - each stat matters more
   const base = STR * 3 + AGI * 2 + INT * 1.5 + VIT * 0.5;
   const shadowBonus = p.shadows.reduce((a, s) => a + s.power, 0);
+  const equipmentBonus = getEquipmentBonus(p).power;
   const fatiguePenalty = 1 - Math.min(0.4, p.fatigue / 250); // reduced penalty, up to -40%
-  return Math.max(1, (base + shadowBonus) * fatiguePenalty);
+  return Math.max(1, (base + shadowBonus + equipmentBonus) * fatiguePenalty);
 }
 
 function shadowUpkeep(p: Player) {
@@ -695,6 +883,7 @@ export default function HuntersPath() {
   const [gates, setGates] = useState<Gate[]>(() => generateGatePool(1));
   const [running, setRunning] = useState<RunningState | null>(null); // { gate, boss, tick, inBoss, hpEnemy }
   const [combatResult, setCombatResult] = useState<CombatResult | null>(null);
+  const [activeBuff, setActiveBuff] = useState<{ name: string; power: number; turnsLeft: number } | null>(null);
   const [visualEffects, setVisualEffects] = useState<{
     damageFlash: boolean;
     healFlash: boolean;
@@ -1018,18 +1207,42 @@ export default function HuntersPath() {
         if (!prev) return prev;
         let { boss, hpEnemy, tick } = prev;
 
-        // Player attack - increased base damage
-        const dmgPlayer = Math.max(
+        // Apply active buff to damage
+        const buffMultiplier = activeBuff ? activeBuff.power : 1.0;
+
+        // Player attack - increased base damage with buff
+        const baseDmg = Math.max(
           1,
-          Math.floor(pPower * 1.2 - boss.def * 0.3 + rand(0, 6))
+          Math.floor(pPower * 1.2 * buffMultiplier - boss.def * 0.3 + rand(0, 6))
         );
+
+        // Critical hit chance based on LUCK
+        const critChance = player.stats.LUCK / 200; // 0-15% crit chance at LUCK 30
+        const isCrit = Math.random() < critChance;
+        const dmgPlayer = isCrit ? Math.floor(baseDmg * 1.5) : baseDmg;
+
         const oldHpEnemy = hpEnemy;
         hpEnemy = clamp(hpEnemy - dmgPlayer, 0, boss.maxHp);
+
+        // Boss special ability check
+        let bossUsedAbility = false;
+        let bossDmgMultiplier = 1.0;
+        if (boss.specialAbility) {
+          const ticksSinceLastUse = tick - boss.specialAbility.lastUsed;
+          if (ticksSinceLastUse >= boss.specialAbility.cooldown && Math.random() < 0.3) {
+            bossUsedAbility = true;
+            boss.specialAbility.lastUsed = tick;
+            const abilityData = BOSS_ABILITIES[prev.gate.rank];
+            if (abilityData) {
+              bossDmgMultiplier = abilityData.power;
+            }
+          }
+        }
 
         // Boss attack - slightly reduced boss damage
         const dmgBoss = Math.max(
           0,
-          Math.floor(boss.atk * 0.8 - player.stats.VIT * 0.7 + rand(0, 3))
+          Math.floor(boss.atk * 0.8 * bossDmgMultiplier - player.stats.VIT * 0.7 + rand(0, 3))
         );
         const oldHp = player.hp;
         const newHp = clamp(player.hp - dmgBoss, 0, player.maxHp);
@@ -1038,7 +1251,7 @@ export default function HuntersPath() {
         if (dmgPlayer > 0) {
           triggerVisualEffect("screenShake");
           playSound("attack");
-          if (dmgPlayer > pPower * 1.5) {
+          if (isCrit) {
             triggerVisualEffect("criticalHit");
             playSound("critical");
           }
@@ -1054,8 +1267,23 @@ export default function HuntersPath() {
         const upkeep = shadowUpkeep(player);
         const newMp = clamp(player.mp - upkeep, 0, player.maxMp);
 
+        // MP regeneration
+        const mpRegen = Math.floor(player.stats.INT * 0.2);
+        const finalMp = clamp(newMp + mpRegen, 0, player.maxMp);
+
         // Fatigue gain
         const newFatigue = clamp(player.fatigue + 0.5, 0, 100);
+
+        // Update active buff
+        if (activeBuff) {
+          const newTurnsLeft = activeBuff.turnsLeft - 1;
+          if (newTurnsLeft <= 0) {
+            setActiveBuff(null);
+            setCombatLog((log) => [...log, `⏰ ${activeBuff.name} wore off!`].slice(-8));
+          } else {
+            setActiveBuff((prev) => prev ? { ...prev, turnsLeft: newTurnsLeft } : null);
+          }
+        }
 
         // Add combat log entries
         setCombatLog((log) => {
@@ -1063,18 +1291,27 @@ export default function HuntersPath() {
 
           // Player attack
           if (dmgPlayer > 0) {
-            newEntries.push(`Hunter attacks for ${dmgPlayer} damage!`);
+            const attackMsg = activeBuff
+              ? `Hunter attacks for ${dmgPlayer} damage! (${activeBuff.name} active)`
+              : `Hunter attacks for ${dmgPlayer} damage!`;
+            newEntries.push(attackMsg);
           }
 
           // Boss attack
-          if (dmgBoss > 0) {
+          if (bossUsedAbility && boss.specialAbility) {
+            newEntries.push(`🔥 ${boss.name} uses ${boss.specialAbility.name}!`);
+            newEntries.push(`${boss.specialAbility.description}`);
+            if (dmgBoss > 0) {
+              newEntries.push(`Takes ${dmgBoss} damage!`);
+            }
+          } else if (dmgBoss > 0) {
             newEntries.push(`${boss.name} attacks for ${dmgBoss} damage!`);
           } else {
             newEntries.push(`${boss.name}'s attack is blocked!`);
           }
 
           // Critical hits
-          if (dmgPlayer > pPower * 1.5) {
+          if (isCrit) {
             newEntries.push("Critical hit! 💥");
           }
 
@@ -1085,7 +1322,7 @@ export default function HuntersPath() {
         setPlayer((pp) => ({
           ...pp,
           hp: newHp,
-          mp: newMp,
+          mp: finalMp,
           fatigue: newFatigue,
         }));
 
@@ -1222,6 +1459,7 @@ export default function HuntersPath() {
       let maxMp = p.maxMp;
       let leveledUp = false;
       let levelsGained = 0;
+      let newSkills: Skill[] = [];
 
       while (exp >= expNext) {
         exp -= expNext;
@@ -1232,6 +1470,20 @@ export default function HuntersPath() {
         points += 5;
         maxHp += 10;
         maxMp += 5;
+
+        // Check for skill unlocks
+        SKILLS_DATABASE.forEach((skillTemplate) => {
+          if (skillTemplate.unlockLevel === level) {
+            // Check stat requirements
+            const meetsRequirement = !skillTemplate.statRequirement ||
+              p.stats[skillTemplate.statRequirement.stat] >= skillTemplate.statRequirement.value;
+
+            if (meetsRequirement) {
+              newSkills.push({ ...skillTemplate, lastUsed: -999 });
+              logPush(`🌟 New skill unlocked: ${skillTemplate.name}!`);
+            }
+          }
+        });
 
         logPush(`Level Up! Welcome to level ${level}. +5 stat points!`);
         playSound("level_up");
@@ -1279,6 +1531,7 @@ export default function HuntersPath() {
         maxMp,
         hp: Math.max(p.hp, Math.floor(maxHp * 0.6)),
         mp: Math.max(p.mp, Math.floor(maxMp * 0.5)),
+        skills: [...p.skills, ...newSkills],
       };
     });
   }
@@ -1543,6 +1796,84 @@ export default function HuntersPath() {
     });
   }
 
+  function useSkill(skillId: string) {
+    if (!running) return;
+
+    const skill = player.skills.find((s) => s.id === skillId);
+    if (!skill) return;
+
+    // Check cooldown
+    const ticksSinceLastUse = running.tick - skill.lastUsed;
+    if (ticksSinceLastUse < skill.cooldown) {
+      logPush(`${skill.name} is on cooldown! (${skill.cooldown - ticksSinceLastUse} turns left)`);
+      return;
+    }
+
+    // Check MP cost
+    if (player.mp < skill.mpCost) {
+      logPush(`Not enough MP to use ${skill.name}! (Need ${skill.mpCost}, have ${player.mp})`);
+      return;
+    }
+
+    // Deduct MP
+    setPlayer((p) => ({
+      ...p,
+      mp: p.mp - skill.mpCost,
+    }));
+
+    // Update skill cooldown
+    setPlayer((p) => ({
+      ...p,
+      skills: p.skills.map((s) =>
+        s.id === skillId ? { ...s, lastUsed: running.tick } : s
+      ),
+    }));
+
+    // Execute skill effect
+    if (skill.type === "attack") {
+      const baseDmg = pPower * skill.power;
+      let damage = Math.floor(baseDmg - (running.boss.def * 0.3) + rand(0, 10));
+
+      // Lucky Strike critical chance
+      if (skillId === "lucky_strike" && Math.random() < (player.stats.LUCK / 100)) {
+        damage = Math.floor(damage * 1.5);
+        playSound("critical");
+        setCombatLog((log) => [...log, `💎 LUCKY CRITICAL! ${skill.name} deals ${damage} damage!`].slice(-8));
+        triggerVisualEffect("criticalHit");
+      } else {
+        setCombatLog((log) => [...log, `⚔️ ${skill.name}! Dealt ${damage} damage!`].slice(-8));
+        playSound("attack");
+      }
+
+      setRunning((prev) => {
+        if (!prev) return prev;
+        return { ...prev, hpEnemy: Math.max(0, prev.hpEnemy - damage) };
+      });
+
+      // Rage Burst costs HP too
+      if (skillId === "rage_burst") {
+        const hpCost = Math.floor(player.maxHp * 0.15);
+        setPlayer((p) => ({ ...p, hp: Math.max(1, p.hp - hpCost) }));
+        setCombatLog((log) => [...log, `💢 Rage Burst consumed ${hpCost} HP!`].slice(-8));
+      }
+
+      triggerVisualEffect("screenShake");
+    } else if (skill.type === "buff") {
+      setActiveBuff({ name: skill.name, power: skill.power, turnsLeft: 3 });
+      setCombatLog((log) => [...log, `🛡️ ${skill.name} activated! Damage boosted for 3 turns!`].slice(-8));
+      playSound("rune_use");
+    } else if (skill.type === "heal") {
+      const healAmount = Math.floor(player.maxHp * skill.power);
+      setPlayer((p) => ({
+        ...p,
+        hp: Math.min(p.maxHp, p.hp + healAmount),
+      }));
+      setCombatLog((log) => [...log, `💚 ${skill.name}! Restored ${healAmount} HP!`].slice(-8));
+      playSound("heal");
+      triggerVisualEffect("healFlash");
+    }
+  }
+
   function startGate(g: Gate) {
     if (inRun) return;
 
@@ -1557,6 +1888,7 @@ export default function HuntersPath() {
     });
     setCombatLog([]);
     setCombatResult(null);
+    setActiveBuff(null); // Clear any active buffs from previous battles
 
     // Clear any existing shadow extraction state
     setShadowExtractionState({
@@ -4347,6 +4679,68 @@ export default function HuntersPath() {
                           </div>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {/* Skills Panel */}
+                  {running && player.skills.length > 0 && (
+                    <div className="bg-zinc-800/50 rounded-lg p-4 mb-4 border border-blue-500/30 relative z-10">
+                      <h4 className="text-sm font-bold text-blue-300 mb-3 flex items-center space-x-2">
+                        <i className="fas fa-magic"></i>
+                        <span>Combat Skills</span>
+                        {activeBuff && (
+                          <span className="text-xs text-yellow-300 ml-2 animate-pulse">
+                            ({activeBuff.name} - {activeBuff.turnsLeft} turns)
+                          </span>
+                        )}
+                      </h4>
+                      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+                        {player.skills.map((skill) => {
+                          const ticksSinceLastUse = running.tick - skill.lastUsed;
+                          const isOnCooldown = ticksSinceLastUse < skill.cooldown;
+                          const canAfford = player.mp >= skill.mpCost;
+                          const canUse = !isOnCooldown && canAfford;
+                          const cooldownRemaining = skill.cooldown - ticksSinceLastUse;
+
+                          return (
+                            <button
+                              key={skill.id}
+                              onClick={() => useSkill(skill.id)}
+                              disabled={!canUse}
+                              className={`relative p-2 rounded-lg border transition-all duration-200 text-left ${
+                                canUse
+                                  ? "bg-blue-900/50 border-blue-500/50 hover:bg-blue-800/70 hover:border-blue-400 hover:scale-105 cursor-pointer"
+                                  : "bg-zinc-700/30 border-zinc-600/30 opacity-50 cursor-not-allowed"
+                              }`}
+                            >
+                              <div className="flex items-start space-x-2">
+                                <i className={`fas ${skill.icon} text-sm ${canUse ? "text-blue-300" : "text-zinc-500"}`}></i>
+                                <div className="flex-1 min-w-0">
+                                  <div className={`text-xs font-bold truncate ${canUse ? "text-blue-200" : "text-zinc-400"}`}>
+                                    {skill.name}
+                                  </div>
+                                  <div className="text-xs text-zinc-400 mt-0.5">
+                                    {skill.mpCost} MP
+                                  </div>
+                                  {isOnCooldown && (
+                                    <div className="text-xs text-red-400 font-bold">
+                                      CD: {cooldownRemaining}
+                                    </div>
+                                  )}
+                                  {!canAfford && !isOnCooldown && (
+                                    <div className="text-xs text-yellow-400">
+                                      Low MP
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="text-xs text-zinc-500 mt-1 line-clamp-2">
+                                {skill.description}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
